@@ -77,9 +77,8 @@ expect_pushes "values are pushed even when the backend rejects them" 4
 render "$LIMITS_31"
 expect_pushes "a rejected push is retried with the same values" 5
 
-# Another session renders with its own, older snapshot of the same window.
+# A current reading may decrease after the account usage resets.
 OLDER_SESSION='{"model":{"display_name":"Opus"},"session_id":"s2","cost":{"total_api_duration_ms":10},"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1800003600}}}'
-# After the window rolls over, a smaller number is the new truth.
 NEXT_WINDOW='{"model":{"display_name":"Opus"},"session_id":"s2","cost":{"total_api_duration_ms":20},"rate_limits":{"five_hour":{"used_percentage":3,"resets_at":1800021600}}}'
 
 snapshot="$TOKESP_STATE_DIR/claude-statusline.json"
@@ -92,16 +91,16 @@ else
 fi
 
 render "$OLDER_SESSION"
-expect_pushes "a lower value in the same window is not sent" 5
-if [ "$(jq -r '.windows[0].usedPercentage' "$snapshot" 2>/dev/null)" = "31" ]; then
-  echo "ok - the higher value of the window is kept"
+expect_pushes "a lower value in the same window is sent after reset" 6
+if [ "$(jq -r '.windows[0].usedPercentage' "$snapshot" 2>/dev/null)" = "12" ]; then
+  echo "ok - the lower value replaces the old snapshot"
 else
   echo "FAIL - kept value: $(jq -c '.windows' "$snapshot" 2>/dev/null)"
   FAILURES=$((FAILURES + 1))
 fi
 
 render "$NEXT_WINDOW"
-expect_pushes "a new window is sent even with a lower value" 6
+expect_pushes "a new window is sent even with a lower value" 7
 if [ "$(jq -r '.windows[0].usedPercentage' "$snapshot" 2>/dev/null)" = "3" ]; then
   echo "ok - the new window replaces the old one"
 else
@@ -118,7 +117,7 @@ else
   echo "FAIL - after an empty snapshot: $(jq -c '.windows' "$snapshot" 2>/dev/null)"
   FAILURES=$((FAILURES + 1))
 fi
-expect_pushes "a window missing from the saved snapshot is pushed" 7
+expect_pushes "a window missing from the saved snapshot is pushed" 8
 
 output="$(printf '%s' "$LIMITS_29" | "$SCRIPT")"
 if [ "$output" = "Opus  5h 29%" ]; then

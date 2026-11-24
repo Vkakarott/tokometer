@@ -78,17 +78,17 @@ private struct Fixture {
     }
 }
 
-@Test("uses a fresh statusline reading without touching the network or the Keychain")
-func usesFreshStatusline() async throws {
+@Test("polls when the reserve is due even with a fresh statusline")
+func pollsWhenReserveIsDueWithFreshStatusline() async throws {
     let fixture = try Fixture()
     try fixture.writeStatusline(observedAt: start.addingTimeInterval(-60))
 
     let snapshot = try await fixture.provider.fetch(now: start)
 
-    #expect(snapshot.windows.first?.usedFraction == 0.30)
+    #expect(snapshot.windows.first?.usedFraction == 0.21)
     #expect(snapshot.status == .ok)
-    #expect(fixture.fake.requests == 0)
-    #expect(fixture.fake.tokenReads == 0)
+    #expect(fixture.fake.requests == 1)
+    #expect(fixture.fake.tokenReads == 1)
 }
 
 @Test("polls when a fresh statusline reading omits a subscription window")
@@ -106,18 +106,19 @@ func pollsWhenFreshStatuslineIsIncomplete() async throws {
     #expect(fixture.fake.requests == 1)
 }
 
-@Test("polls once when the statusline is old, then waits 15 minutes")
+@Test("polls weekly near-limit usage every minute")
 func pollsWhenStatuslineIsOld() async throws {
     let fixture = try Fixture()
     try fixture.writeStatusline(observedAt: start.addingTimeInterval(-3_600))
 
     let polled = try await fixture.provider.fetch(now: start)
+    let waiting = try await fixture.provider.fetch(now: start.addingTimeInterval(59))
     let again = try await fixture.provider.fetch(now: start.addingTimeInterval(60))
 
     #expect(polled.windows.first?.usedFraction == 0.21)
-    #expect(again.windows.first?.usedFraction == 0.30)
-    #expect(again.status == .ok)
-    #expect(fixture.fake.requests == 1)
+    #expect(waiting.windows.first?.usedFraction == 0.21)
+    #expect(again.windows.first?.usedFraction == 0.21)
+    #expect(fixture.fake.requests == 2)
 }
 
 @Test("refreshes near-limit Claude usage after one minute")
@@ -170,23 +171,23 @@ func waitsForNewTokenAfterUnauthorized() async throws {
 func prefersNewestReading() async throws {
     let fixture = try Fixture()
     _ = try await fixture.provider.fetch(now: start)
-    try fixture.writeStatusline(observedAt: start.addingTimeInterval(120), fiveHour: 40)
+    try fixture.writeStatusline(observedAt: start.addingTimeInterval(10), fiveHour: 40)
 
-    let snapshot = try await fixture.provider.fetch(now: start.addingTimeInterval(180))
+    let snapshot = try await fixture.provider.fetch(now: start.addingTimeInterval(30))
 
     #expect(snapshot.windows.first?.usedFraction == 0.40)
     #expect(fixture.fake.requests == 1)
 }
 
-@Test("keeps the higher usage when sources describe the same reset window")
-func keepsHigherUsageWithinSameWindow() async throws {
+@Test("uses a newer statusline decrease within the same reset window")
+func usesNewerStatuslineDecreaseWithinSameWindow() async throws {
     let fixture = try Fixture()
     _ = try await fixture.provider.fetch(now: start)
-    try fixture.writeStatusline(observedAt: start.addingTimeInterval(60), fiveHour: 11)
+    try fixture.writeStatusline(observedAt: start.addingTimeInterval(10), fiveHour: 11)
 
-    let snapshot = try await fixture.provider.fetch(now: start.addingTimeInterval(120))
+    let snapshot = try await fixture.provider.fetch(now: start.addingTimeInterval(30))
 
     #expect(snapshot.windows.first?.id == "five_hour")
-    #expect(snapshot.windows.first?.usedFraction == 0.21)
+    #expect(snapshot.windows.first?.usedFraction == 0.11)
     #expect(fixture.fake.requests == 1)
 }
