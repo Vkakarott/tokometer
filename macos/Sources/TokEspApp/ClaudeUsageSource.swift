@@ -36,7 +36,8 @@ struct ClaudeUsageProvider: NativeUsageProvider {
 
     func fetch(now: Date) async throws -> ProviderSnapshot {
         let known = newestReading()
-        if let known, known.isFresh(at: now), known.hasSubscriptionWindows {
+        if let known, known.isFresh(at: now), known.hasSubscriptionWindows,
+           !gate.isOpen(at: now, knownWindows: known.windows) {
             return snapshot(known, now: now)
         }
         do {
@@ -50,9 +51,19 @@ struct ClaudeUsageProvider: NativeUsageProvider {
     private func newestReading() -> ClaudeReading? {
         let readings = [statusline.read(), pollCache.read()].compactMap { $0 }
         guard let newest = readings.max(by: { $0.observedAt < $1.observedAt }) else { return nil }
-        let windows = Dictionary(grouping: readings.flatMap(\.windows), by: \.id)
+        let candidates = readings.flatMap { reading in
+            reading.windows.map { (window: $0, observedAt: reading.observedAt) }
+        }
+        let windows = Dictionary(grouping: candidates, by: { $0.window.id })
             .values
-            .compactMap(selectCurrentWindow)
+            .compactMap { candidates in
+                candidates.max { left, right in
+                    if left.observedAt != right.observedAt { return left.observedAt < right.observedAt }
+                    guard let leftReset = left.window.resetsAt, let rightReset = right.window.resetsAt else { return false }
+                    if leftReset != rightReset { return leftReset < rightReset }
+                    return (left.window.usedFraction ?? 0) < (right.window.usedFraction ?? 0)
+                }?.window
+            }
             .sorted { $0.id < $1.id }
         return ClaudeReading(windows: windows, observedAt: newest.observedAt, fidelity: newest.fidelity)
     }
@@ -114,17 +125,6 @@ struct ClaudeUsageProvider: NativeUsageProvider {
             hasData: true,
             observedAt: reading.observedAt
         )
-    }
-}
-
-private func selectCurrentWindow(_ candidates: [UsageWindow]) -> UsageWindow? {
-    candidates.reduce(nil) { current, candidate in
-        guard let current else { return candidate }
-        guard let currentReset = current.resetsAt, let candidateReset = candidate.resetsAt else { return candidate }
-        if abs(currentReset.timeIntervalSince(candidateReset)) < 60 {
-            return (candidate.usedFraction ?? 0) > (current.usedFraction ?? 0) ? candidate : current
-        }
-        return candidateReset > currentReset ? candidate : current
     }
 }
 
@@ -237,7 +237,10 @@ struct ClaudePollGate: Sendable {
     }
 
     static func interval(for windows: [UsageWindow]) -> TimeInterval {
-        windows.contains { $0.id == "five_hour" && ($0.usedFraction ?? 0) >= nearLimitThreshold }
+        windows.contains {
+            ($0.id == "five_hour" || $0.id == "seven_day")
+                && ($0.usedFraction ?? 0) >= nearLimitThreshold
+        }
             ? nearLimitInterval
             : standardInterval
     }

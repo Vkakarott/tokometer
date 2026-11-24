@@ -23,41 +23,6 @@ build_payload() {
     -f "$script_dir/payload.jq" 2>/dev/null
 }
 
-# A window the previous snapshot lacks is kept as is. `// null` matters: binding
-# `first(empty)` yields nothing, and the window would silently disappear.
-merge_with_snapshot() {
-  local payload="$1" previous
-  previous=$(cat "$SNAPSHOT_FILE" 2>/dev/null) || {
-    printf '%s' "$payload"
-    return
-  }
-
-  if printf '%s' "$payload" | jq -e --argjson previous "$previous" '
-    [
-      .windows[] as $incoming
-      | (first($previous.windows[]? | select(.id == $incoming.id)) // null) as $saved
-      | $saved != null
-        and (($saved.resetsAt - $incoming.resetsAt | fabs) < 60)
-        and $saved.usedPercentage > $incoming.usedPercentage
-    ] | length > 0 and all
-  ' >/dev/null 2>&1; then
-    return 1
-  fi
-
-  printf '%s' "$payload" | jq -c --argjson previous "$previous" '
-    .windows |= map(
-      . as $incoming
-      | (first($previous.windows[]? | select(.id == $incoming.id)) // null) as $saved
-      | if $saved == null then $incoming
-        elif (($saved.resetsAt - $incoming.resetsAt | fabs) < 60) then
-          if $saved.usedPercentage > $incoming.usedPercentage then $saved else $incoming end
-        elif $saved.resetsAt > $incoming.resetsAt then $saved
-        else $incoming
-        end
-    )
-  ' 2>/dev/null || printf '%s' "$payload"
-}
-
 # No limits in this reply (no API response yet, or a client such as the VS Code
 # extension that sends only the context): keep the data we already have. The
 # backend replaces the whole snapshot, so a context-only push erases the limits.
@@ -95,7 +60,7 @@ push_if_changed() {
 }
 
 payload=$(build_payload)
-if [ -n "$payload" ] && has_data "$payload" && payload=$(merge_with_snapshot "$payload"); then
+if [ -n "$payload" ] && has_data "$payload"; then
   mark=$(fingerprint "$payload")
   save_snapshot "$payload" "$mark"
   if [ -n "${TOKESP_URL:-}" ] && [ -n "${TOKESP_TOKEN:-}" ]; then
