@@ -48,5 +48,13 @@ expect "window without resets_at is dropped" \
   "$(run '{"rate_limits":{"five_hour":{"used_percentage":10}}}')" \
   '{"observedAt":1800000000,"provider":"claude-code","source":"testhost","windows":[]}'
 
+expect "window whose reset already passed is dropped, the current one is kept" \
+  "$(run '{"rate_limits":{"five_hour":{"used_percentage":97,"resets_at":1799996400},"seven_day":{"used_percentage":41.2,"resets_at":1800086400}}}')" \
+  '{"observedAt":1800000000,"provider":"claude-code","source":"testhost","windows":[{"id":"seven_day","resetsAt":1800086400,"usedPercentage":41.2}]}'
+
+expect "window resetting exactly now is dropped" \
+  "$(run '{"rate_limits":{"five_hour":{"used_percentage":97,"resets_at":1800000000}}}')" \
+  '{"observedAt":1800000000,"provider":"claude-code","source":"testhost","windows":[]}'
+
 [ "$FAILURES" -eq 0 ] || exit 1
 echo "all payload tests passed"

@@ -24,7 +24,7 @@ Resposta `200`:
   "user_code": "K7QM3F9A",
   "verification_uri": "http://tok.local/pair",
   "expires_in": 300,
-  "interval": 5
+  "interval": 2
 }
 ```
 
@@ -48,14 +48,33 @@ Repita a cada `interval` segundos:
 
 O código é **de uso único** e vale 5 minutos.
 
+### Aprovação sem digitar código
+
+Quem configura a placa pelo app não lê código nenhum. O app obtém o
+`hardware_id` direto da placa (seção 4) e chama, **na própria máquina do
+backend**:
+
+`POST /pair/approve` com `{ "hardware_id": "esp32-a1b2c3d4" }` → `204`.
+
+Isso aprova os códigos que essa placa já tem e o próximo que ela pedir, por 5
+minutos. Para o firmware nada muda: o primeiro `POST /device/token` já responde
+`200`. `GET /pair/status?hardware_id=...` devolve `{ "paired": true }` depois
+que a placa troca a aprovação pelo token. As duas chamadas respondem `403` a
+qualquer endereço que não seja loopback; de outra máquina só vale a aprovação
+por `user_code`.
+
 ## 2. Ler o consumo
 
 ### `GET /usage`
 
 Header: `Authorization: Bearer <access_token>`
 
-Resposta `200`, com um bloco por provedor. **Os dois provedores sempre vêm**:
-um provedor que nunca enviou nada chega com `hasData: false`.
+Resposta `200`, com um bloco por provedor **ativo**, sempre na ordem Claude,
+Codex, Cursor, `antigravity-gemini`, `antigravity-claude`, `antigravity-argon`. Os ativos são os que
+estão visíveis nos Ajustes do app do Mac (veja `PUT /providers` abaixo); enquanto
+o app nunca enviou essa escolha, todos vêm. Um provedor ativo que nunca enviou nada chega com `hasData: false`. Um
+provedor desativado não aparece no objeto, e o display não deve reservar espaço
+para ele. `providers` pode vir vazio quando o usuário oculta todos.
 
 ```json
 {
@@ -79,6 +98,13 @@ um provedor que nunca enviou nada chega com `hasData: false`.
       "stale": false,
       "hasData": true,
       "context": null
+    },
+    "cursor": {
+      "windows": [],
+      "ageSeconds": 0,
+      "stale": false,
+      "hasData": false,
+      "context": null
     }
   }
 }
@@ -90,6 +116,51 @@ armazenamento e recomece o pareamento.
 `context` só existe para o Claude, e só quando o collector usa a statusline.
 Ele descreve a janela da sessão atual, não o consumo da assinatura; o firmware
 pode ignorá-lo.
+
+### Cursor billing windows
+
+The ingest and device contracts also accept `included`, `api`, and `on_demand`
+window IDs. These identify Cursor's included plan usage, API usage, and optional
+on-demand spending allowance. Their `resetsAt` value is the billing cycle's end,
+not a five-hour or seven-day reset. Keep these IDs separate from `five_hour` and
+`seven_day`; do not convert one window type into another.
+
+All three windows are optional. A missing window is unavailable, not zero.
+`POST /ingest` requires a numeric percentage for each submitted window; collectors
+must omit unavailable readings. `GET /usage` preserves the window IDs and returns
+`usedPercentage: null` after the reported reset time, using the same freshness and
+unknown-value rules as other providers. Percentages do not imply token counts or
+an absolute token limit.
+
+Cursor remains `hasData: false` until a collector submits a real snapshot. The
+macOS app forwards its Cursor readings (see `macos/README.md`).
+
+### Antigravity quota groups
+
+Antigravity reports independent quota groups, so the contract exposes them
+as separate providers: `antigravity-gemini` (Gemini models) and
+`antigravity-claude` (Claude and GPT models). Each one uses the same `five_hour`
+and `seven_day` window IDs as Claude and Codex. `antigravity-argon` (Gemini 4
+Argon) is still a valid provider ID, but since Antigravity CLI 1.5.22 Argon is
+part of the Gemini group: the macOS app no longer sends it nor enables it in
+`PUT /providers`. The collector name sent to `POST /ingest` equals the
+provider ID. Like every other provider, a percentage is the share of the
+window's quota already used, not a token count.
+
+The macOS app reads both groups from `agy usage --json` (the Antigravity
+CLI's own usage report) and forwards them (see `macos/README.md`).
+
+### `PUT /providers` (app do Mac)
+
+Header: `Authorization: Bearer <collector token>`
+
+```json
+{ "enabled": ["claude", "codex"] }
+```
+
+Responde `204`. Substitui a lista de provedores ativos da identidade. Nomes
+desconhecidos ou repetidos dão `400`. O app envia a lista ao abrir e sempre que
+um provedor é mostrado ou ocultado nos Ajustes.
 
 ## 3. As três regras que o display precisa respeitar
 
@@ -122,3 +193,21 @@ significa "na última interação", nunca "agora".
   localizado num arquivo.
 - **`localhost` não funciona no ESP32.** Use o nome `.local` da máquina (ou o
   IP da LAN, se a sua rede bloquear mDNS).
+
+## 4. Modo de configuração (API da própria placa)
+
+Sem rede salva, ou quando nenhuma rede salva responde, a placa abre o ponto de
+acesso `tokEsp-xxxx` (sem senha) e atende em `http://192.168.4.1`:
+
+| Rota | Corpo | Resposta |
+|---|---|---|
+| `GET /api/status` | — | `200` `{ "hardware_id": "esp32-a1b2c3d4" }` |
+| `POST /api/wifi` | formulário `ssid`, `password` | `200` `{ "hardware_id": "..." }`, ou `400` `{ "error": "invalid_credentials" }` |
+
+`ssid` aceita até 32 caracteres e `password` até 64 (vazio para rede aberta).
+Depois de responder ao `POST`, a placa fecha o ponto de acesso e tenta a rede;
+se não conseguir em 15 segundos, volta ao modo de configuração. Qualquer outra
+rota devolve a página HTML de configuração manual.
+
+Com redes salvas, a placa sai sozinha do modo de configuração a cada minuto
+para tentá-las de novo, desde que ninguém esteja conectado ao ponto de acesso.
