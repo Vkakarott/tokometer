@@ -138,15 +138,17 @@ macOS app forwards its Cursor readings (see `macos/README.md`).
 ### Antigravity quota groups
 
 Antigravity reports independent quota groups, so the contract exposes them
-as separate providers: `antigravity-gemini` (Gemini models), `antigravity-claude`
-(Claude and GPT models), and `antigravity-argon` (Gemini 4 Argon). Each one uses
-the same `five_hour` and `seven_day` window IDs as Claude and Codex (Argon only
-reports `seven_day`). The collector name sent to `POST /ingest` equals the
+as separate providers: `antigravity-gemini` (Gemini models) and
+`antigravity-claude` (Claude and GPT models). Each one uses the same `five_hour`
+and `seven_day` window IDs as Claude and Codex. `antigravity-argon` (Gemini 4
+Argon) is still a valid provider ID, but since Antigravity CLI 1.5.22 Argon is
+part of the Gemini group: the macOS app no longer sends it nor enables it in
+`PUT /providers`. The collector name sent to `POST /ingest` equals the
 provider ID. Like every other provider, a percentage is the share of the
 window's quota already used, not a token count.
 
-The macOS app reads all three groups from `agy -p /usage --output-format json`
-(the Antigravity CLI's own usage report) and forwards them (see `macos/README.md`).
+The macOS app reads both groups from `agy usage --json` (the Antigravity
+CLI's own usage report) and forwards them (see `macos/README.md`).
 
 ### `PUT /providers` (app do Mac)
 

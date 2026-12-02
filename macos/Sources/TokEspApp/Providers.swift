@@ -115,7 +115,7 @@ struct CursorUsageProvider: NativeUsageProvider {
 final class NativePollingController {
     private let providers: [any NativeUsageProvider]
     private let store: UsageStore
-    private let legacyFallback: LegacySnapshotProvider
+    private let loadLegacy: @Sendable () async throws -> LegacyProvidersView
     private let publisher: BackendPublisher?
     private var task: Task<Void, Never>?
     private var retryAfter: [ProviderID: Date] = [:]
@@ -124,12 +124,12 @@ final class NativePollingController {
     init(
         providers: [any NativeUsageProvider],
         store: UsageStore,
-        legacyFallback: LegacySnapshotProvider = LegacySnapshotProvider(),
+        loadLegacy: @escaping @Sendable () async throws -> LegacyProvidersView = { try await LegacySnapshotProvider().load() },
         publisher: BackendPublisher? = nil
     ) {
         self.providers = providers
         self.store = store
-        self.legacyFallback = legacyFallback
+        self.loadLegacy = loadLegacy
         self.publisher = publisher
     }
 
@@ -164,8 +164,8 @@ final class NativePollingController {
                 if case let ProviderFetchError.rateLimited(delay) = error {
                     retryAfter[provider.id] = .now.addingTimeInterval(delay)
                 }
-                if let fallback = try? await legacyFallback.load().canonicalSnapshots().first(where: { $0.id == provider.id && $0.hasData }) {
-                    store.apply(fallback)
+                if let fallback = try? await loadLegacy().canonicalSnapshots().first(where: { $0.id == provider.id && $0.hasData }),
+                   store.applyIfNewer(fallback) {
                     continue
                 }
                 store.preserveLastGood(for: provider.id, error: error)

@@ -51,19 +51,26 @@ mudança; se o envio falhar, tenta de novo na próxima atualização.
 
 ## Antigravity
 
-O Antigravity divide a cota em grupos independentes: modelos Gemini, modelos
-Claude/GPT e a cota semanal separada do Gemini 4 Argon. O app mostra cada grupo
-como um provedor separado (`Antigravity Gemini`, `Antigravity Claude/GPT` e
-`Antigravity Argon`).
+O Antigravity divide a cota em dois grupos independentes: modelos Gemini
+(que, desde a CLI 1.5.22, incluem o Argon) e modelos Claude/GPT. O app mostra
+cada grupo como um provedor separado (`Antigravity Gemini` e
+`Antigravity Claude/GPT`). O antigo `Antigravity Argon` não aparece mais nos
+Ajustes nem é enviado como ativo ao display; o ID `antigravity-argon` continua
+aceito no contrato com backend e firmware.
 
-A leitura vem de `agy -p /usage --output-format json`, o relatório de uso da
-própria CLI do Antigravity, que não gasta cota de modelo. O app nunca lê o login
+A leitura vem de `agy usage --json`, o relatório de uso da própria CLI do
+Antigravity (1.5.22 ou mais nova), que não gasta cota de modelo. O app nunca lê o login
 do Google: a CLI cuida da própria sessão. Por isso é preciso ter o `agy`
 instalado (em `~/.local/bin`, `/opt/homebrew/bin` ou `/usr/local/bin`) e
 autenticado. Uma execução atende todos os grupos, a cada 5 minutos.
 
 Quem já usava o app antes dessa versão precisa ativar os provedores nos
 Ajustes; instalações novas já os mostram.
+
+## Claude
+
+Veja `collector/README.md` para as fontes (statusline e consulta direta), a
+escolha do item do Keychain e as regras que descartam dados antigos.
 
 ## Verificar
 

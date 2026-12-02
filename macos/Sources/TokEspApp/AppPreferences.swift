@@ -97,8 +97,8 @@ final class AppPreferences: ObservableObject {
         } else {
             tokonotchPosition = NotchEdge(rawValue: defaults.string(forKey: Keys.edge) ?? "") == .bottom ? .bottomCenter : .topCenter
         }
-        let storedProviders = defaults.stringArray(forKey: Keys.visibleProviders) ?? ProviderID.allCases.map(\.rawValue)
-        visibleProviders = Set(storedProviders.compactMap(ProviderID.init(rawValue:)))
+        let storedProviders = defaults.stringArray(forKey: Keys.visibleProviders) ?? ProviderID.active.map(\.rawValue)
+        visibleProviders = Set(storedProviders.compactMap(ProviderID.init(rawValue:))).intersection(ProviderID.active)
         demoMode = defaults.bool(forKey: Keys.demoMode)
         preferredScreenID = (defaults.object(forKey: Keys.preferredScreenID) as? NSNumber)?.uint32Value
         hasCompletedOnboarding = defaults.bool(forKey: Keys.hasCompletedOnboarding)

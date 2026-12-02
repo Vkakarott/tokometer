@@ -13,6 +13,10 @@ let package = Package(
             name: "TokEspApp",
             resources: [.process("Resources")]
         ),
-        .testTarget(name: "TokEspAppTests", dependencies: ["TokEspApp"]),
+        .testTarget(
+            name: "TokEspAppTests",
+            dependencies: ["TokEspApp"],
+            resources: [.copy("Fixtures")]
+        ),
     ]
 )

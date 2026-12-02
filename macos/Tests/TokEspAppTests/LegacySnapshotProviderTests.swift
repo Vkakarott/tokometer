@@ -108,11 +108,11 @@ func decodesClaudeUsageWithFractionalSeconds() throws {
     #expect(usage.windows.last?.usedFraction == 0.92)
 }
 
-@Test("skips a Claude window without a reset time")
+@Test("skips a used Claude window without a reset time")
 func skipsClaudeWindowWithoutReset() throws {
     let data = Data("""
     {
-      "five_hour": {"utilization": 0.0, "resets_at": null},
+      "five_hour": {"utilization": 12.0, "resets_at": null},
       "seven_day": {"utilization": 89.0, "resets_at": "2026-09-23T03:00:00+00:00"}
     }
     """.utf8)

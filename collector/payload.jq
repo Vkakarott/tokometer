@@ -4,13 +4,14 @@
     source: $src,
     observedAt: $now,
     # A window without both values is dropped rather than sent as null: the
-    # backend rejects nulls, and one bad window must not discard the other.
+    # backend rejects nulls, and one bad window must not discard the other. A
+    # window whose reset already passed no longer exists, so its value is stale.
     windows: [
       (.rate_limits.five_hour // empty
-        | select(.used_percentage != null and .resets_at != null)
+        | select(.used_percentage != null and .resets_at != null and .resets_at > $now)
         | { id: "five_hour", usedPercentage: .used_percentage, resetsAt: .resets_at }),
       (.rate_limits.seven_day // empty
-        | select(.used_percentage != null and .resets_at != null)
+        | select(.used_percentage != null and .resets_at != null and .resets_at > $now)
         | { id: "seven_day", usedPercentage: .used_percentage, resetsAt: .resets_at })
     ]
   }

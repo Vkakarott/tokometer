@@ -48,16 +48,18 @@ private struct Fixture {
     let fake = FakeClaude()
     let directory: URL
     let statusline: ClaudeReadingFile
+    let pollCache: ClaudeReadingFile
     let provider: ClaudeUsageProvider
 
     init() throws {
         directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         statusline = ClaudeReadingFile(url: directory.appending(path: "claude-statusline.json"))
+        pollCache = ClaudeReadingFile(url: directory.appending(path: "claude-poll.json"), fidelity: .derived)
         let fake = fake
         provider = ClaudeUsageProvider(
             statusline: statusline,
-            pollCache: ClaudeReadingFile(url: directory.appending(path: "claude-poll.json")),
+            pollCache: pollCache,
             gate: ClaudePollGate(suiteName: "tokesp-tests-\(UUID().uuidString)"),
             readToken: { fake.readToken() },
             send: { fake.send($0) }
@@ -65,9 +67,14 @@ private struct Fixture {
     }
 
     /// Writes the file exactly as collector/statusline.sh does.
-    func writeStatusline(observedAt: Date, fiveHour: Int = 30, includeFiveHour: Bool = true) throws {
+    func writeStatusline(
+        observedAt: Date,
+        fiveHour: Int = 30,
+        includeFiveHour: Bool = true,
+        fiveHourResetsAt: Int = 1_790_112_600
+    ) throws {
         let fiveHourWindow = includeFiveHour
-            ? #"{"id":"five_hour","usedPercentage":\#(fiveHour),"resetsAt":1790112600},"#
+            ? #"{"id":"five_hour","usedPercentage":\#(fiveHour),"resetsAt":\#(fiveHourResetsAt)},"#
             : ""
         let json = """
         {"provider":"claude-code","source":"mac","observedAt":\(Int(observedAt.timeIntervalSince1970)),\
@@ -190,4 +197,127 @@ func usesNewerStatuslineDecreaseWithinSameWindow() async throws {
     #expect(snapshot.windows.first?.id == "five_hour")
     #expect(snapshot.windows.first?.usedFraction == 0.11)
     #expect(fixture.fake.requests == 1)
+}
+
+@Test("drops a saved window whose reset already passed")
+func dropsExpiredSavedWindow() async throws {
+    let fixture = try Fixture()
+    try fixture.writeStatusline(
+        observedAt: start.addingTimeInterval(-60),
+        fiveHour: 99,
+        fiveHourResetsAt: Int(start.timeIntervalSince1970) - 60
+    )
+    fixture.fake.status = 500
+
+    let snapshot = try await fixture.provider.fetch(now: start)
+
+    #expect(snapshot.windows.map(\.id) == ["seven_day"])
+    #expect(fixture.fake.requests == 1)
+}
+
+@Test("a window taken from an older reading keeps that reading's age")
+func doesNotRejuvenateOlderWindow() async throws {
+    let fixture = try Fixture()
+    try fixture.pollCache.write(ClaudeReading(
+        windows: [UsageWindow(id: "five_hour", label: "5 horas", usedFraction: 0.8, resetsAt: start.addingTimeInterval(3_600))],
+        observedAt: start.addingTimeInterval(-3_600),
+        fidelity: .derived
+    ))
+    try fixture.writeStatusline(observedAt: start.addingTimeInterval(-60), includeFiveHour: false)
+    fixture.fake.status = 500
+
+    let snapshot = try await fixture.provider.fetch(now: start)
+
+    #expect(snapshot.status == .stale(ageSeconds: 3_600))
+    #expect(snapshot.observedAt == start.addingTimeInterval(-3_600))
+}
+
+@Test("a newer lower reading wins over an older higher one")
+func newerLowerReadingWins() async throws {
+    let fixture = try Fixture()
+    try fixture.pollCache.write(ClaudeReading(
+        windows: [
+            UsageWindow(id: "five_hour", label: "5 horas", usedFraction: 0.95, resetsAt: Date(timeIntervalSince1970: 1_790_112_600)),
+            UsageWindow(id: "seven_day", label: "7 dias", usedFraction: 0.92, resetsAt: Date(timeIntervalSince1970: 1_790_132_400)),
+        ],
+        observedAt: start.addingTimeInterval(-120),
+        fidelity: .derived
+    ))
+    try fixture.writeStatusline(observedAt: start.addingTimeInterval(-60), fiveHour: 4)
+    fixture.fake.status = 500
+
+    let snapshot = try await fixture.provider.fetch(now: start)
+
+    #expect(snapshot.windows.first?.usedFraction == 0.04)
+}
+
+@Test("an idle five-hour window without a reset time is read as zero usage")
+func readsFiveHourWithoutResetTime() throws {
+    let body = Data("""
+    {"five_hour": {"utilization": 0.0, "resets_at": null},
+     "seven_day": {"utilization": 100.0, "resets_at": "2026-12-03T12:00:00.486720+00:00"}}
+    """.utf8)
+
+    let windows = try JSONDecoder().decode(ClaudeUsage.self, from: body).windows
+
+    #expect(windows.map(\.id) == ["five_hour", "seven_day"])
+    #expect(windows[0].usedFraction == 0)
+    #expect(windows[0].resetsAt == nil)
+    #expect(windows[1].usedFraction == 1)
+}
+
+private func credentials(token: String, expiresAt: Double) -> Data {
+    Data(#"{"claudeAiOauth":{"accessToken":"\#(token)","expiresAt":\#(Int(expiresAt * 1000))}}"#.utf8)
+}
+
+@Test("looks up the current user's Keychain item first, then the legacy one")
+func keychainLookupsPreferTheUserAccount() {
+    #expect(KeychainReader.lookups(account: "someone") == [
+        ["find-generic-password", "-s", "Claude Code-credentials", "-a", "someone", "-w"],
+        ["find-generic-password", "-s", "Claude Code-credentials", "-w"],
+    ])
+    #expect(KeychainReader.lookups(account: "") == [
+        ["find-generic-password", "-s", "Claude Code-credentials", "-w"],
+    ])
+}
+
+@Test("uses the account item and never reads the legacy one when it is valid")
+func keychainUsesValidAccountItem() throws {
+    var reads: [[String]] = []
+    let token = try KeychainReader.claudeAccessToken(account: "someone", now: start) { arguments in
+        reads.append(arguments)
+        return arguments.contains("-a")
+            ? credentials(token: "fresh", expiresAt: start.timeIntervalSince1970 + 3_600)
+            : credentials(token: "stale", expiresAt: start.timeIntervalSince1970 - 3_600)
+    }
+
+    #expect(token == "fresh")
+    #expect(reads.count == 1)
+}
+
+@Test("falls back to the legacy item when the account item is missing")
+func keychainFallsBackToLegacyItem() throws {
+    let token = try KeychainReader.claudeAccessToken(account: "someone", now: start) { arguments in
+        arguments.contains("-a") ? nil : credentials(token: "legacy", expiresAt: start.timeIntervalSince1970 + 3_600)
+    }
+
+    #expect(token == "legacy")
+}
+
+@Test("prefers an unexpired legacy item over an expired account item")
+func keychainSkipsExpiredAccountItem() throws {
+    let token = try KeychainReader.claudeAccessToken(account: "someone", now: start) { arguments in
+        arguments.contains("-a")
+            ? credentials(token: "expired", expiresAt: start.timeIntervalSince1970 - 60)
+            : credentials(token: "legacy", expiresAt: start.timeIntervalSince1970 + 3_600)
+    }
+
+    #expect(token == "legacy")
+}
+
+@Test("asks to sign in when no Keychain item exists")
+func keychainWithoutItemsNeedsAuth() {
+    #expect(throws: ProviderFetchError.self) {
+        try KeychainReader.claudeAccessToken(account: "someone", now: start) { _ in nil }
+    }
 }

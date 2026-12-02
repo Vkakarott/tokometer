@@ -96,7 +96,7 @@ struct ProviderSelectionPayload: Encodable, Equatable, Sendable {
     let enabled: [String]
 
     init(_ providers: Set<ProviderID>) {
-        enabled = ProviderID.allCases.filter(providers.contains).map(\.rawValue)
+        enabled = ProviderID.active.filter(providers.contains).map(\.rawValue)
     }
 }
 

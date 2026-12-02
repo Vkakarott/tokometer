@@ -10,6 +10,10 @@ enum ProviderID: String, CaseIterable, Codable, CodingKey, Identifiable {
 
     var id: String { rawValue }
 
+    /// Argon now shares the Gemini quota in Antigravity. Its ID stays decodable
+    /// for the backend and firmware contract, but it is never shown or enabled.
+    static var active: [ProviderID] { allCases.filter { $0 != .antigravityArgon } }
+
     init?(stringValue: String) {
         self.init(rawValue: stringValue)
     }
@@ -79,6 +83,11 @@ struct UsageWindow: Equatable, Identifiable {
     let usedFraction: Double?
     let resetsAt: Date?
 
+    /// A window whose reset passed no longer exists; its value is stale.
+    func hasExpired(at now: Date) -> Bool {
+        resetsAt.map { $0 <= now } ?? false
+    }
+
     static func defaultLabel(for id: String) -> String {
         switch id {
         case "five_hour": "5 horas"
@@ -103,6 +112,24 @@ struct ProviderSnapshot: Equatable, Identifiable {
             return match
         }
         return windows.first
+    }
+
+    /// The same snapshot without the windows that expired by `now`; nil when
+    /// none is left.
+    func droppingExpiredWindows(at now: Date) -> ProviderSnapshot? {
+        let current = windows.filter { !$0.hasExpired(at: now) }
+        guard !current.isEmpty else { return nil }
+        let headline = current.contains { $0.id == headlineID } ? headlineID : current.first?.id
+        return ProviderSnapshot(
+            id: id,
+            displayName: displayName,
+            fidelity: fidelity,
+            status: status,
+            windows: current,
+            headlineID: headline,
+            hasData: hasData,
+            observedAt: observedAt
+        )
     }
 }
 
@@ -143,7 +170,7 @@ struct LegacyWindow: Decodable {
 
 extension LegacyProvidersView {
     func canonicalSnapshots() -> [ProviderSnapshot] {
-        ProviderID.allCases.map { provider in
+        ProviderID.active.map { provider in
             let usage = providers[provider] ?? LegacyUsageView(windows: [], ageSeconds: 0, stale: false, hasData: false)
             let status: ProviderStatus = usage.stale ? .stale(ageSeconds: usage.ageSeconds) : .ok
             let windows = usage.windows.map { window in

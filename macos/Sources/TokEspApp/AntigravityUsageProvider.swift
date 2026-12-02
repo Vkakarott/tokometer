@@ -1,29 +1,26 @@
 import Foundation
 
-/// Antigravity splits its quota across the Gemini models, the Claude and GPT
-/// models, and the separate Gemini 4 Argon allowance; each group is shown as
-/// its own provider.
+/// Antigravity splits its quota between the Gemini models (Argon included
+/// since CLI 1.5.22) and the Claude and GPT models; each group is shown as its
+/// own provider.
 enum AntigravityQuotaGroup: Sendable {
     case gemini
     case claude
-    case argon
 
     var providerID: ProviderID {
         switch self {
         case .gemini: .antigravityGemini
         case .claude: .antigravityClaude
-        case .argon: .antigravityArgon
         }
     }
 
-    /// Model-specific groups such as "Gemini 4 Argon" carry a number and are a
-    /// separate allowance, so only the unnumbered Gemini group matches `.gemini`.
+    /// Older CLIs reported model-specific groups such as "Gemini 4 Argon"; they
+    /// carry a number and are not the shared Gemini quota.
     func matches(groupName: String) -> Bool {
         let name = groupName.lowercased()
         switch self {
         case .gemini: return name.contains("gemini") && !name.contains("argon") && !name.contains(where: \.isNumber)
         case .claude: return name.contains("claude") || name.contains("gpt")
-        case .argon: return name.contains("argon")
         }
     }
 }
@@ -80,9 +77,11 @@ actor AntigravityUsageReader {
     }
 }
 
-/// `agy -p /usage` prints the account's quota without starting a model turn.
-/// The CLI keeps its own Google login; the app never reads it.
+/// `agy usage --json` prints the account's quota without starting a model
+/// turn. The CLI keeps its own Google login; the app never reads it.
 enum AgyUsageCommand {
+    static let arguments = ["usage", "--json"]
+
     static func run(timeout: TimeInterval = 30) throws -> Data {
         guard let binary = locate() else {
             throw ProviderFetchError.unavailable("Instale a CLI do Antigravity (agy)")
@@ -90,7 +89,7 @@ enum AgyUsageCommand {
         let process = Process()
         let output = Pipe()
         process.executableURL = binary
-        process.arguments = ["-p", "/usage", "--output-format", "json", "--print-timeout", "\(Int(timeout))s"]
+        process.arguments = arguments
         process.currentDirectoryURL = FileManager.default.temporaryDirectory
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

@@ -119,6 +119,42 @@ else
 fi
 expect_pushes "a window missing from the saved snapshot is pushed" 8
 
+# An idle session keeps re-rendering the limits of its last reply. Once another
+# session saved newer data, that old, higher value must not come back.
+IDLE_HIGH='{"model":{"display_name":"Opus"},"session_id":"idle","cost":{"total_api_duration_ms":100},"rate_limits":{"five_hour":{"used_percentage":88,"resets_at":1800021600}}}'
+ACTIVE_LOW='{"model":{"display_name":"Opus"},"session_id":"active","cost":{"total_api_duration_ms":100},"rate_limits":{"five_hour":{"used_percentage":5,"resets_at":1800021600}}}'
+render "$IDLE_HIGH"
+render "$ACTIVE_LOW"
+pushes_before_idle="$(push_count)"
+render "$IDLE_HIGH"
+if [ "$(jq -r '.windows[0].usedPercentage' "$snapshot" 2>/dev/null)" = "5" ]; then
+  echo "ok - an idle session re-render does not bring back an older value"
+else
+  echo "FAIL - idle re-render overwrote: $(jq -c '.windows' "$snapshot" 2>/dev/null)"
+  FAILURES=$((FAILURES + 1))
+fi
+expect_pushes "an idle session re-render is not pushed" "$pushes_before_idle"
+
+render "$(printf '%s' "$IDLE_HIGH" | jq -c '.cost.total_api_duration_ms = 200 | .rate_limits.five_hour.used_percentage = 9')"
+if [ "$(jq -r '.windows[0].usedPercentage' "$snapshot" 2>/dev/null)" = "9" ]; then
+  echo "ok - the idle session is accepted again after a new reply"
+else
+  echo "FAIL - new reply of idle session: $(jq -c '.windows' "$snapshot" 2>/dev/null)"
+  FAILURES=$((FAILURES + 1))
+fi
+
+# Limits whose reset already passed describe a window that no longer exists.
+EXPIRED='{"model":{"display_name":"Opus"},"session_id":"old","cost":{"total_api_duration_ms":1},"rate_limits":{"five_hour":{"used_percentage":99,"resets_at":1000000000}}}'
+pushes_before_expired="$(push_count)"
+render "$EXPIRED"
+if [ "$(jq -r '.windows[0].usedPercentage' "$snapshot" 2>/dev/null)" = "9" ]; then
+  echo "ok - an expired window does not overwrite the snapshot"
+else
+  echo "FAIL - expired window saved: $(jq -c '.windows' "$snapshot" 2>/dev/null)"
+  FAILURES=$((FAILURES + 1))
+fi
+expect_pushes "an expired window is not pushed" "$pushes_before_expired"
+
 output="$(printf '%s' "$LIMITS_29" | "$SCRIPT")"
 if [ "$output" = "Opus  5h 29%" ]; then
   echo "ok - status line text is still printed"

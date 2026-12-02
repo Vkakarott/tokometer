@@ -35,7 +35,7 @@ struct ClaudeUsageProvider: NativeUsageProvider {
     var id: ProviderID { .claude }
 
     func fetch(now: Date) async throws -> ProviderSnapshot {
-        let known = newestReading()
+        let known = newestReading(now: now)
         if let known, known.isFresh(at: now), known.hasSubscriptionWindows,
            !gate.isOpen(at: now, knownWindows: known.windows) {
             return snapshot(known, now: now)
@@ -48,24 +48,24 @@ struct ClaudeUsageProvider: NativeUsageProvider {
         }
     }
 
-    private func newestReading() -> ClaudeReading? {
+    /// Each window comes from the newest reading that has it, so a newer lower
+    /// value always beats an older higher one. Windows whose reset passed are
+    /// dropped, and the result is as old as the oldest reading it used: an old
+    /// window never looks fresh because a newer file supplied the others.
+    private func newestReading(now: Date) -> ClaudeReading? {
         let readings = [statusline.read(), pollCache.read()].compactMap { $0 }
         guard let newest = readings.max(by: { $0.observedAt < $1.observedAt }) else { return nil }
         let candidates = readings.flatMap { reading in
-            reading.windows.map { (window: $0, observedAt: reading.observedAt) }
+            reading.windows
+                .filter { !$0.hasExpired(at: now) }
+                .map { (window: $0, observedAt: reading.observedAt) }
         }
-        let windows = Dictionary(grouping: candidates, by: { $0.window.id })
+        let chosen = Dictionary(grouping: candidates, by: { $0.window.id })
             .values
-            .compactMap { candidates in
-                candidates.max { left, right in
-                    if left.observedAt != right.observedAt { return left.observedAt < right.observedAt }
-                    guard let leftReset = left.window.resetsAt, let rightReset = right.window.resetsAt else { return false }
-                    if leftReset != rightReset { return leftReset < rightReset }
-                    return (left.window.usedFraction ?? 0) < (right.window.usedFraction ?? 0)
-                }?.window
-            }
-            .sorted { $0.id < $1.id }
-        return ClaudeReading(windows: windows, observedAt: newest.observedAt, fidelity: newest.fidelity)
+            .compactMap { $0.max { $0.observedAt < $1.observedAt } }
+            .sorted { $0.window.id < $1.window.id }
+        guard let oldest = chosen.map(\.observedAt).min() else { return nil }
+        return ClaudeReading(windows: chosen.map(\.window), observedAt: oldest, fidelity: newest.fidelity)
     }
 
     private func poll(now: Date, knownWindows: [UsageWindow]) async throws -> ClaudeReading {
@@ -314,11 +314,12 @@ struct ClaudeUsage: Decodable {
 }
 
 private extension UsageWindow {
+    /// With no usage in the window yet, Claude sends `resets_at: null`: the
+    /// window has not started, so 0% is kept without a made-up reset time.
     init?(claude source: (String, ClaudeUsage.Window?)) {
-        guard let window = source.1,
-              let utilization = window.utilization,
-              let value = window.resetsAt,
-              let reset = ISO8601Date.parse(value) else { return nil }
+        guard let window = source.1, let utilization = window.utilization else { return nil }
+        let reset = window.resetsAt.flatMap(ISO8601Date.parse)
+        guard reset != nil || utilization == 0 else { return nil }
         self.init(
             id: source.0,
             label: UsageWindow.defaultLabel(for: source.0),
@@ -333,26 +334,62 @@ struct ClaudeCredentials: Decodable {
 
     struct OAuth: Decodable {
         let accessToken: String?
+        /// Milliseconds since 1970.
+        let expiresAt: Double?
+
+        func isExpired(at now: Date) -> Bool {
+            expiresAt.map { $0 / 1_000 <= now.timeIntervalSince1970 } ?? false
+        }
     }
 }
 
+/// Claude Code keeps its login under the macOS user's account name. Several
+/// items can share the service name (one created as account "unknown" by a run
+/// without a resolved user), and `security` without `-a` returns whichever it
+/// finds first, so the user's item is read first and the bare lookup is only a
+/// fallback for older installs.
 enum KeychainReader {
+    static let service = "Claude Code-credentials"
+
     @Sendable
     static func claudeAccessToken() throws -> String? {
-        try readClaudeCredentials().claudeAiOauth?.accessToken
+        try claudeAccessToken(account: NSUserName(), now: .now, read: runSecurity)
     }
 
-    static func readClaudeCredentials() throws -> ClaudeCredentials {
+    static func lookups(account: String) -> [[String]] {
+        let bare = ["find-generic-password", "-s", service, "-w"]
+        guard !account.isEmpty else { return [bare] }
+        return [["find-generic-password", "-s", service, "-a", account, "-w"], bare]
+    }
+
+    /// The first unexpired token in lookup order; an expired one only when no
+    /// item is valid, so the server still gets to reject it.
+    static func claudeAccessToken(account: String, now: Date, read: ([String]) throws -> Data?) throws -> String? {
+        var expired: String?
+        for arguments in lookups(account: account) {
+            guard let data = try read(arguments),
+                  let oauth = try? JSONDecoder().decode(ClaudeCredentials.self, from: data).claudeAiOauth,
+                  let token = oauth.accessToken, !token.isEmpty else { continue }
+            if !oauth.isExpired(at: now) { return token }
+            expired = expired ?? token
+        }
+        guard let expired else {
+            throw ProviderFetchError.needsAuth("Autorize o acesso ao login do Claude Code")
+        }
+        return expired
+    }
+
+    /// Nil when `security` finds no matching item or access is refused.
+    private static func runSecurity(_ arguments: [String]) throws -> Data? {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-        process.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
+        process.arguments = arguments
         process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
         try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw ProviderFetchError.needsAuth("Autorize o acesso ao login do Claude Code")
-        }
-        return try JSONDecoder().decode(ClaudeCredentials.self, from: output.fileHandleForReading.readDataToEndOfFile())
+        return process.terminationStatus == 0 ? data : nil
     }
 }

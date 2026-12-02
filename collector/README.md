@@ -19,10 +19,26 @@ dava HTTP 429 com frequência e travava a coleta por até uma hora.
 A statusline grava `~/.cache/tokesp/claude-statusline.json`, que o app macOS lê,
 e envia o mesmo dado ao backend, que alimenta o display ESP32.
 
-**Quando o dado passa de 15 min**, o app consulta a rota da conta por conta
-própria, no máximo uma vez a cada 15 min, com pausa após um 429 e sem insistir
-com um token que já foi recusado. É o que cobre a extensão do VS Code (que não
-roda statusline) e o uso feito no claude.ai.
+**Consulta direta pelo app.** O app macOS também consulta a rota da conta
+(`/api/oauth/usage`) a cada 15 min (a cada 1 min com 5 h ou 7 dias em 90% ou
+mais), com pausa após um 429 e sem insistir com um token que já foi recusado.
+É o que cobre a extensão do VS Code (que não roda statusline) e o uso feito no
+claude.ai. Entre a statusline e a consulta direta vale sempre a leitura **mais
+recente** de cada janela: um valor alto e antigo nunca vence um menor e mais
+novo.
+
+**Dados antigos são descartados, não exibidos:**
+- Janela cujo `resets_at` já passou não existe mais; a statusline não a grava
+  nem envia, e o app a ignora.
+- Cada sessão do Claude Code redesenha a statusline com os limites da **sua**
+  última resposta. Uma sessão ociosa não sobrescreve o dado salvo por outra
+  sessão mais nova: só conta como dado novo quando o tempo de API dela muda
+  (controle em `~/.cache/tokesp/claude-sessions/`).
+- No app, uma leitura do Claude mais velha que o intervalo de consulta (15 min,
+  ou 1 min perto do limite), datada no futuro ou marcada como antiga pelo
+  serviço legado não substitui o que está na tela nem é mantida após uma falha.
+- Com 0% de uso a rota informa `five_hour` sem `resets_at` (a janela ainda não
+  começou). O app mostra 0% sem inventar horário de renovação.
 
 > **Riscos que você aceita ao usar:**
 > - As rotas de uso (`api.anthropic.com/api/oauth/usage` e
@@ -71,8 +87,12 @@ Rode os comandos a partir desta pasta (`collector/`).
    `refreshInterval` é em segundos. Se você vinha do hook `Stop` com
    `usage_poll.sh`, remova esse hook: ele não existe mais.
 
-Na primeira consulta de reserva o macOS pode pedir acesso ao item
-"Claude Code-credentials": escolha **Sempre permitir**. Erros do Codex ficam em
+Na primeira consulta direta o macOS pode pedir acesso ao item
+"Claude Code-credentials": escolha **Sempre permitir**. O app lê primeiro o item
+da conta do usuário do macOS (`security ... -a <usuário>`), que é o que o
+Claude Code renova. Pode existir outro item com o mesmo nome (conta `unknown`,
+criado por uma execução sem usuário definido) com token vencido; ele só é usado
+como reserva, em instalações antigas. Erros do Codex ficam em
 `~/Library/Logs/tokesp-codex-usage-poll.log`.
 
 Para remover o agendamento do Codex:
@@ -113,10 +133,12 @@ limites são da conta, então todas as máquinas mandam o mesmo número.
 - Claude: os limites só existem para assinantes **Pro/Max**. Codex: só com login
   por conta ChatGPT (não por chave de API).
 - **Só o `claude` no terminal roda statusline.** Na extensão do VS Code, o dado
-  do Claude só se atualiza pela consulta de reserva do app, a cada 15 min (ou
-  a cada 1 min quando o limite de 5 h está em 90% ou mais).
+  do Claude só se atualiza pela consulta direta do app, a cada 15 min (ou a
+  cada 1 min quando o limite de 5 h ou de 7 dias está em 90% ou mais).
 - **Uso feito no claude.ai** (web ou celular) só aparece na próxima resposta do
-  Claude Code, ou na consulta de reserva.
+  Claude Code, ou na consulta direta.
+- Uma janela de 5 h sem `resets_at` (0%) aparece no app, mas não é enviada ao
+  backend, que exige horário de renovação.
 - **Com o app fechado e sem usar o terminal, nada atualiza.** O backend marca o
   dado como antigo depois de 15 min, e o OLED mostra o aviso de desatualizado.
 - As rotas têm limite de frequência (a do Claude responde HTTP 429 com

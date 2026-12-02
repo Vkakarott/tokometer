@@ -4,7 +4,7 @@ import Testing
 
 private let now = Date(timeIntervalSince1970: 1_793_660_000)
 
-/// Shape of `agy -p /usage --output-format json`, values synthetic.
+/// Shape of `agy usage --json`, values synthetic.
 private func report(
     status: String = "SUCCESS",
     geminiFiveHour: String = #""remaining_fraction": 0.75"#,
@@ -89,23 +89,6 @@ private func provider(_ group: AntigravityQuotaGroup, _ fake: FakeAgy, reader: A
     #expect(disabled.windows[0].usedFraction == nil)
 }
 
-@Test func modelSpecificGroupsDoNotReplaceTheSharedGeminiQuota() async throws {
-    let argon = #"""
-    ,{"name": "Gemini 4 Argon", "buckets": [{"id": "gemini-argon-wtu-weekly", "window": "weekly", "remaining_fraction": 0.01, "reset_time": "2026-11-09T21:59:11Z"}]}
-    """#
-    let fake = FakeAgy(report(extraGroups: argon))
-    let reader = AntigravityUsageReader(run: { try fake.run() })
-    let gemini = try await provider(.gemini, fake, reader: reader).fetch(now: now)
-    let argonSnapshot = try await provider(.argon, fake, reader: reader).fetch(now: now)
-
-    #expect(abs((gemini.windows[1].usedFraction ?? 0) - 0.1) < 0.000_1)
-    #expect(argonSnapshot.id == .antigravityArgon)
-    #expect(argonSnapshot.windows.map(\.id) == ["seven_day"])
-    #expect(argonSnapshot.headlineID == "seven_day")
-    #expect(abs((argonSnapshot.windows[0].usedFraction ?? 0) - 0.99) < 0.000_1)
-    #expect(fake.runs == 1)
-}
-
 @Test func bothGroupsShareOneCliRun() async throws {
     let fake = FakeAgy(report())
     let reader = AntigravityUsageReader(run: { try fake.run() })
@@ -142,4 +125,58 @@ private func provider(_ group: AntigravityQuotaGroup, _ fake: FakeAgy, reader: A
     _ = try await provider(.gemini, fake, reader: reader).fetch(now: now)
 
     #expect(fake.runs == 2)
+}
+
+/// `agy usage --json` captured from CLI 1.5.22; it carries no account data.
+private func realReport() throws -> Data {
+    let url = try #require(Bundle.module.url(forResource: "agy-usage-1.5.22", withExtension: "json", subdirectory: "Fixtures"))
+    return try Data(contentsOf: url)
+}
+
+@Test func realCliReportFillsBothCurrentGroups() async throws {
+    let fake = FakeAgy(try realReport())
+    let reader = AntigravityUsageReader(run: { try fake.run() })
+
+    let gemini = try await provider(.gemini, fake, reader: reader).fetch(now: now)
+    let claude = try await provider(.claude, fake, reader: reader).fetch(now: now)
+
+    #expect(gemini.windows.map(\.id) == ["five_hour", "seven_day"])
+    #expect(abs((gemini.windows[0].usedFraction ?? 0) - 0.330_043_9) < 0.000_01)
+    #expect(gemini.windows[0].resetsAt == ISO8601Date.parse("2026-12-02T17:30:54Z"))
+    #expect(claude.windows.map(\.usedFraction) == [1, 0.5])
+    #expect(claude.windows[1].resetsAt == ISO8601Date.parse("2026-12-09T12:01:27Z"))
+    #expect(fake.runs == 1)
+}
+
+@Test func usesTheDedicatedUsageSubcommand() {
+    #expect(AgyUsageCommand.arguments == ["usage", "--json"])
+}
+
+@Test func argonIsNoLongerAnActiveProvider() {
+    #expect(!ProviderID.active.contains(.antigravityArgon))
+    #expect(ProviderID(rawValue: "antigravity-argon") == .antigravityArgon)
+}
+
+@Test func providerSelectionNeverEnablesArgon() {
+    let payload = ProviderSelectionPayload([.claude, .antigravityGemini, .antigravityArgon])
+
+    #expect(payload.enabled == ["claude", "antigravity-gemini"])
+}
+
+@MainActor
+@Test func storedArgonVisibilityIsDropped() throws {
+    let suite = "tokesp-tests-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(["claude", "antigravity-argon"], forKey: "notch.visibleProviders")
+
+    #expect(AppPreferences(defaults: defaults).visibleProviders == [.claude])
+}
+
+@Test func legacyViewDoesNotListArgon() {
+    let view = LegacyProvidersView(providers: [
+        .antigravityArgon: LegacyUsageView(windows: [], ageSeconds: 99_999, stale: true, hasData: true)
+    ])
+
+    #expect(!view.canonicalSnapshots().map(\.id).contains(.antigravityArgon))
 }
